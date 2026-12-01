@@ -19,8 +19,8 @@ action layer in `server/src/actions.ts`:
   `./actions` and returns the typed response. No codegen is needed;
   the types come straight from the server file.
 - **Database:** `server/src/schema.ts` (Drizzle / SQLite) — tables
-  `accounts`, `messages`, `events`, `notifications`. Migrations live
-  in `drizzle/0001_*.sql` through `drizzle/0005_*.sql`.
+  `accounts`, `messages`, `events`, `notifications`, `assistant_memory`.
+  Migrations live in `drizzle/0001_*.sql` through `drizzle/0006_*.sql`.
 - **Mail transport:** accounts store IMAP (default, port 993) or
   POP3 settings for receiving and SMTP (port 587) for sending, with
   TLS. Sending inside FoxMail files mail in Sent; the stored
@@ -76,7 +76,8 @@ All three use the formal, professional, and friendly Foxmail tone.
 |---|---|---|
 | `summarizeInbox` | category | `{ summary, bullets, urgent }` |
 | `draftEmailAI` | prompt, category, recipient, language (default `English`) | `{ subject, body }` |
-| `assistantChat` | message, category, history (up to 12 turns) | `{ reply, draftSubject?, draftBody?, draftCategory?, eventTitle?, eventLocation?, eventDescription? }` — fills the draft/event fields when the user asks to draft or schedule, otherwise leaves them null. |
+| `assistantChat` | message, category, history (up to 12 turns) | `{ reply, draftSubject?, draftBody?, draftCategory?, eventTitle?, eventLocation?, eventDescription? }` — fills the draft/event fields when the user asks to draft or schedule, otherwise leaves them null. Before drafting or scheduling, it answers live questions itself: top news stories (Google News RSS, keyless), weather today and tomorrow (Open-Meteo, Flint MI fallback), and what it remembers about the user. General questions go to the model with the user's remembered name and facts plus knowledge of Saul's whole world (FoxMail, CALL-VARS, the three-leg hub, and his other projects). |
+| `getAssistantMemory` | `{}` | `{ name, facts }` — what Foxmail remembers about the user: their name and facts they taught it ("my name is ...", "remember that my ... is ..."), stored in the app's own `assistant_memory` table. |
 
 ## API workflow (GitHub Actions)
 
@@ -87,7 +88,7 @@ the typed client, the database, `package.json`, or the workflow itself.
 
 | Job | What it does | Needs |
 |---|---|---|
-| `api-contract` | Runs `node scripts/api-workflow-check.mjs` — checks all 22 actions exist, `listAccounts` never exposes a password, the `accounts` / `messages` / `events` / `notifications` tables exist, the client uses `createActionClient`, migrations 0001–0005 exist, and the workflow file has both jobs. | Node 20 only — no install, no database, no network. |
+| `api-contract` | Runs `node scripts/api-workflow-check.mjs` — checks all 23 actions exist, `listAccounts` never exposes a password, the `accounts` / `messages` / `events` / `notifications` / `assistant_memory` tables exist, the client uses `createActionClient`, migrations 0001–0006 exist, and the workflow file has both jobs. | Node 20 only — no install, no database, no network. |
 | `build` | `bun install`, `bun run typecheck`, `bun run build`. | Bun 1.3.10 and the Hatch SDK. |
 
 ### Known limitation

@@ -7,6 +7,12 @@ accounts you can switch between. Each account has an Inbox, Starred, Sent,
 Drafts, Archive, Junk, and Trash, plus a calendar with month view, day
 agenda, and upcoming events.
 
+## Try it live
+
+No install needed — try the demo in your browser:
+[FoxMail Dev](https://muse.ai/s/foxmail-dev-x0xd6p5mdxfi5xz/Yn9TEP5Uofsd5UhR-Zfm6bwE2oE_mCDlMsRGYtZnpRY).
+Nothing you enter is saved; it resets on reload.
+
 ## What it includes
 
 - **Work, Personal, and Professional accounts** — link a Professional inbox
@@ -16,7 +22,16 @@ agenda, and upcoming events.
 - **Calendar** — create, edit, and delete events, per account type.
 - **Foxmail AI assistant** — inside the app, formal, professional, and
   friendly. It can summarize your inbox, help draft emails, and help
-  schedule calendar events.
+  schedule calendar events. It also answers live questions — top news
+  stories (Google News, keyless) and the weather for today and tomorrow
+  (Open-Meteo, Flint MI) — speaks every reply out loud (voice replies
+  on by default, with a Stop button and Listen replay per reply, plus a
+  microphone button for voice input), knows Saul's whole world (FoxMail,
+  CALL-VARS, the three-leg hub, and his other projects), and remembers
+  the user across sessions: teach it with "my name is ..." or "remember
+  that my ... is ...", and it greets you by name on return visits.
+  Headlines and forecasts are never invented — a failed fetch says so
+  plainly.
 - **Accounts** — IMAP is the default for receiving mail (port 993), POP3 is
   also supported, plus SMTP for sending (port 587), with TLS. Server
   settings are stored per account.

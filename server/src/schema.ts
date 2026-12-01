@@ -73,3 +73,13 @@ export const notifications = sqliteTable("notifications", {
   isRead: integer("is_read", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// What Foxmail remembers about the user across sessions: the user's name
+// ("name") and facts the user teaches it ("remember that my ... is ...").
+// Keys are lowercase, underscores for spaces; values are the exact words
+// the user gave. Nothing here is ever shared outside this mailbox.
+export const assistantMemory = sqliteTable("assistant_memory", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});

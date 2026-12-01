@@ -60,6 +60,7 @@ const expectedActions = [
   "summarizeInbox",
   "draftEmailAI",
   "assistantChat",
+  "getAssistantMemory",
 ];
 
 for (const name of expectedActions) {
@@ -88,10 +89,10 @@ if (acctObjMatch) {
 }
 
 // 3. Database tables the actions use
-for (const table of ["accounts", "messages", "events", "notifications"]) {
+for (const table of ["accounts", "messages", "events", "notifications", "assistant_memory"]) {
   check(
     `schema table ${table} exists`,
-    schemaSrc.includes(`export const ${table} = sqliteTable("${table}"`),
+    schemaSrc.includes(`sqliteTable("${table}"`),
     `not found in server/src/schema.ts`,
   );
 }
@@ -108,9 +109,9 @@ check(
   "client/src/api.ts does not import the Actions type",
 );
 
-// 5. Drizzle migrations 0001-0005 are present
+// 5. Drizzle migrations 0001-0006 are present
 const drizzleFiles = readdirSync(join(root, "drizzle"));
-for (let i = 1; i <= 5; i++) {
+for (let i = 1; i <= 6; i++) {
   const n = String(i).padStart(4, "0");
   check(
     `drizzle migration ${n} exists`,

@@ -69,6 +69,178 @@ async function notify(ctx: Ctx, kind: "mail"|"calendar"|"system", title: string,
 }
 const ASSISTANT_SYSTEM = "You are Foxmail, the AI assistant inside FoxMail. Your tone is always formal, professional and friendly: courteous, clear, well-structured, warm but businesslike. Address the user respectfully, avoid slang, contractions are acceptable sparingly, never be playful or overly casual. You help with email drafting, inbox summarisation, and calendar scheduling.";
 
+// ---------------------------------------------------------------------------
+// Foxmail knows Saul's world. Short, factual knowledge bundled into the
+// assistant's context so it can answer questions about his projects instead
+// of saying it does not know them. Sourced from the three-leg hub
+// (screen-data.json, 71 of 71 passing, 29 Nov 2026) and the bundled
+// ecosystem file. Live reading of the repos would need GitHub access —
+// a later step; this is the knowledge as of December 2026.
+// ---------------------------------------------------------------------------
+const ECOSYSTEM_KNOWLEDGE = `Saul's world — answer questions about these from this knowledge, formally and factually:
+- FoxMail: a full email and calendar system like Outlook — Work, Personal and Professional inboxes, multiple accounts, IMAP (default), POP3, SMTP, signatures, auto-reply, and the Foxmail assistant (you) inside. This web app is the FoxMail design bar.
+- CALL-VARS: a black fox AI assistant — talks, listens, remembers, does FoxMath and FoxMail, and moves in 3D to 7D space.
+- The three-leg hub: one screen for all three legs of code — Leg 1 C++ (36 projects), Leg 2 the Python runner that runs them side by side, Leg 3 C# (35 mimics). 71 of 71 passing in the last full run (29 November 2026).
+- 2ndOpinionAIDR: a medical second-opinion system (85%) that organises information for clinician review. It never diagnoses or prescribes.
+- Call_VarsAI14: the triangle and VR project with the Orchestrator, triangle solver and 3D-7D engine — also an Android app with a talking character.
+- XrHolodeck: the 3D-7D engine for any system with an AI character.
+- New Jerusalem AI: a knowledge, inquiry, reasoning, reflection and chronology system.
+- GeoFenceAI: a geographical advertisement engine that plays adverts within a square radius.
+- WebsiteEngineeringSite: website engineering with the Architect AI character.
+- Ascension Engine: an AI character system in the hub.
+- OmniWeaver: a universal AI integration project in the hub.
+- SaulWattsTurbine: Saul's turbine invention.
+- AI MAN: an AI management project in the hub.
+- Saul built all of these himself, learning code from 2026, and they live on GitHub under Snjackson025 and snjackson044-droid.`;
+
+// ---------------------------------------------------------------------------
+// Live information: news and weather. Both are fetched server-side from
+// keyless public sources. Headlines and forecasts are never invented —
+// a failed fetch says so plainly.
+// ---------------------------------------------------------------------------
+type NewsStory = { title: string; source: string };
+const NEWS_FEED_URL = "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en";
+const NEWS_CACHE_MS = 15 * 60 * 1000;
+let newsCache: { at: number; stories: NewsStory[] } | null = null;
+
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)));
+}
+function stripCdata(s: string): string {
+  return s.replace(/<!\[CDATA\[(.*?)\]\]>/gs, "$1");
+}
+
+/** Parses Google News RSS into the top 6 stories (title + outlet). Pure. */
+export function parseNewsRss(xml: string): NewsStory[] {
+  const stories: NewsStory[] = [];
+  const itemRe = /<item>([\s\S]*?)<\/item>/g;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(xml)) !== null && stories.length < 6) {
+    const item = m[1] ?? "";
+    const titleFull = decodeXmlEntities(stripCdata(/<title>([\s\S]*?)<\/title>/.exec(item)?.[1] ?? "")).trim();
+    if (!titleFull) continue;
+    const sourceEl = decodeXmlEntities(stripCdata(/<source[^>]*>([\s\S]*?)<\/source>/.exec(item)?.[1] ?? "")).trim();
+    let title = titleFull;
+    let source = sourceEl;
+    if (!source) {
+      const dash = titleFull.lastIndexOf(" - ");
+      if (dash > 0) { title = titleFull.slice(0, dash).trim(); source = titleFull.slice(dash + 3).trim(); }
+    } else if (title.endsWith(` - ${source}`)) {
+      title = title.slice(0, title.length - source.length - 3).trim();
+    }
+    stories.push({ title, source: source || "Google News" });
+  }
+  return stories;
+}
+
+async function fetchNews(): Promise<{ ok: true; stories: NewsStory[] } | { ok: false; reason: string }> {
+  if (newsCache && Date.now() - newsCache.at < NEWS_CACHE_MS) return { ok: true, stories: newsCache.stories };
+  try {
+    const res = await fetch(NEWS_FEED_URL, { signal: AbortSignal.timeout(8000), headers: { "User-Agent": "FoxMail/1.0" } });
+    if (!res.ok) return { ok: false, reason: `the news service answered HTTP ${res.status}` };
+    const stories = parseNewsRss(await res.text());
+    if (stories.length === 0) return { ok: false, reason: "the news feed came back unreadable" };
+    newsCache = { at: Date.now(), stories };
+    return { ok: true, stories };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? `the news service could not be reached (${e.message})` : "the news service could not be reached" };
+  }
+}
+
+function formatNewsReply(stories: NewsStory[]): string {
+  const lines = stories.map((s, i) => `${i + 1}. ${s.title} — ${s.source}`);
+  return `Good day. Here are the top news stories at this time:\n\n${lines.join("\n")}\n\nPlease let me know if you would like more detail on any of these stories.`;
+}
+
+/** "top news stories", "what's the news?", "headlines" — but not a statement like "that's good news". */
+export function isNewsQuestion(input: string): boolean {
+  const lower = input.toLowerCase().trim();
+  const hasWord = lower.includes("news") || lower.includes("headline") || lower.includes("top stor")
+    || lower.includes("happening today") || lower.includes("happening in the world");
+  if (!hasWord) return false;
+  if (lower.endsWith("?")) return true;
+  return /^(what|tell|give|show|get|any|latest|top|today|please|can you|could you|news|headline)/.test(lower);
+}
+
+const FLINT = { lat: 43.0125, lon: -83.6875, name: "Flint, Michigan" };
+function weatherCodeText(code: number): string {
+  if (code === 0) return "clear skies";
+  if (code === 1 || code === 2) return "partly cloudy";
+  if (code === 3) return "overcast";
+  if (code === 45 || code === 48) return "foggy";
+  if (code >= 51 && code <= 55) return "drizzle";
+  if (code >= 56 && code <= 57) return "freezing drizzle";
+  if (code >= 61 && code <= 65) return "rain";
+  if (code >= 66 && code <= 67) return "freezing rain";
+  if (code >= 71 && code <= 77) return "snow";
+  if (code >= 80 && code <= 82) return "rain showers";
+  if (code >= 85 && code <= 86) return "snow showers";
+  if (code === 95) return "thunderstorms";
+  if (code >= 96 && code <= 99) return "thunderstorms with hail";
+  return "changing conditions";
+}
+
+type DayForecast = { date: string; high: number | null; low: number | null; precip: number | null; code: number | null };
+async function fetchWeather(): Promise<{ ok: true; today: DayForecast; tomorrow: DayForecast } | { ok: false; reason: string }> {
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${FLINT.lat}&longitude=${FLINT.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weathercode&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FDetroit&forecast_days=2`;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { ok: false, reason: `the weather service answered HTTP ${res.status}` };
+    const data = (await res.json()) as { daily?: { time?: unknown; temperature_2m_max?: unknown; temperature_2m_min?: unknown; precipitation_probability_max?: unknown; weathercode?: unknown } };
+    const d = data.daily;
+    const at = (arr: unknown, i: number): number | null => (Array.isArray(arr) && typeof arr[i] === "number" ? (arr[i] as number) : null);
+    const dateAt = (i: number): string => (Array.isArray(d?.time) && typeof d.time[i] === "string" ? (d.time[i] as string) : i === 0 ? "today" : "tomorrow");
+    const day = (i: number): DayForecast => ({ date: dateAt(i), high: at(d?.temperature_2m_max, i), low: at(d?.temperature_2m_min, i), precip: at(d?.precipitation_probability_max, i), code: at(d?.weathercode, i) });
+    const today = day(0);
+    const tomorrow = day(1);
+    if (today.high === null && today.low === null && today.code === null) return { ok: false, reason: "the weather service returned no forecast" };
+    return { ok: true, today, tomorrow };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? `the weather service could not be reached (${e.message})` : "the weather service could not be reached" };
+  }
+}
+
+function describeDay(label: string, f: DayForecast): string {
+  const parts: string[] = [];
+  if (f.code !== null) parts.push(weatherCodeText(f.code));
+  if (f.high !== null) parts.push(`a high of ${Math.round(f.high)}°F`);
+  if (f.low !== null) parts.push(`a low of ${Math.round(f.low)}°F`);
+  if (f.precip !== null) parts.push(`${f.precip}% chance of precipitation`);
+  return `${label}: ${parts.length > 0 ? parts.join(", ") : "no forecast details are available"}.`;
+}
+
+function formatWeatherReply(today: DayForecast, tomorrow: DayForecast): string {
+  return `Good day. Here is the weather for ${FLINT.name}:\n\n${describeDay("Today", today)}\n${describeDay("Tomorrow", tomorrow)}\n\nPlease let me know if you would like the weather for another place or day.`;
+}
+
+export function isWeatherQuestion(input: string): boolean {
+  const lower = input.toLowerCase().trim();
+  const hasWord = lower.includes("weather") || lower.includes("forecast") || lower.includes("temperature")
+    || lower.includes("raining") || lower.includes("snowing") || lower.includes("how hot")
+    || lower.includes("how cold") || lower.includes("how warm");
+  if (!hasWord) return false;
+  if (lower.endsWith("?")) return true;
+  return /^(what|tell|give|show|how|will|is it|can you|could you|weather|forecast|today|tomorrow)/.test(lower);
+}
+
+// ---------------------------------------------------------------------------
+// Memory: what Foxmail remembers about the user across sessions — their
+// name and facts they teach it. Stored in the app's own database table
+// (assistant_memory), never shared outside this mailbox.
+// ---------------------------------------------------------------------------
+async function loadMemory(ctx: Ctx): Promise<Map<string, string>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.assistantMemory);
+  return new Map(rows.map(r => [r.key, r.value]));
+}
+async function saveMemory(ctx: Ctx, key: string, value: string): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.assistantMemory).values({ key, value, updatedAt: new Date() }).onConflictDoUpdate({ target: schema.assistantMemory.key, set: { value, updatedAt: new Date() } });
+}
+
 export const Actions = {
 
   listAccounts: defineAction({
@@ -346,6 +518,19 @@ export const Actions = {
     },
   }),
 
+  getAssistantMemory: defineAction({
+    description: "Returns what Foxmail remembers about the user: their name and facts they taught it, so the greeting can use their name on return visits.",
+    request: z.object({}),
+    response: z.object({ name: z.string().nullable(), facts: z.record(z.string(), z.string()) }),
+    async handler(ctx) {
+      const mem = await loadMemory(ctx);
+      const name = mem.get("name") ?? null;
+      const facts: Record<string, string> = {};
+      for (const [k, v] of mem) if (k !== "name") facts[k] = v;
+      return { name, facts };
+    },
+  }),
+
   assistantChat: defineAction({
     description: "Chat with Foxmail, the formal, professional and friendly AI assistant, for drafting, summarising, and scheduling help.",
     request: z.object({ message: z.string().trim().min(1).max(3000), category: catFilter.default("all"), history: z.array(z.object({ role: z.enum(["user","assistant"]), content: z.string().max(3000) })).max(12).default([]) }),
@@ -353,11 +538,70 @@ export const Actions = {
     async handler(ctx, args) {
       await ensureSeed(ctx);
       const db = ctx.db<typeof schema>();
+      const empty = (reply: string) => ({ reply, draftSubject: null, draftBody: null, draftCategory: null, eventTitle: null, eventLocation: null, eventDescription: null });
+      const trimmed = args.message.trim();
+
+      // --- Memory: learning the user's name and facts, and answering from them.
+      // Handled here, before the model, so what the user teaches is stored
+      // exactly as they said it and remembered across sessions.
+      const mem = await loadMemory(ctx);
+      const nameTeach = /my name is ([A-Za-z][A-Za-z .'-]{0,60})/i.exec(trimmed);
+      if (nameTeach?.[1]) {
+        const name = nameTeach[1].trim().replace(/[.]+$/, "");
+        if (name) {
+          await saveMemory(ctx, "name", name);
+          return empty(`Good day, ${name}. It is a pleasure to meet you. I shall remember your name.`);
+        }
+      }
+      const factTeach = /remember (?:that )?my (.+?) is (.+)/i.exec(trimmed);
+      if (factTeach?.[1] && factTeach[2]) {
+        const key = factTeach[1].trim().toLowerCase().replace(/\s+/g, "_").replace(/[.]+$/, "");
+        const value = factTeach[2].trim().replace(/[.]+$/, "");
+        if (key && value) {
+          await saveMemory(ctx, key, value);
+          const label = factTeach[1].trim();
+          return empty(`Certainly. I shall remember that your ${label} is ${value}.`);
+        }
+      }
+      const lower = trimmed.toLowerCase();
+      if (lower.includes("what is my name") || lower.includes("what's my name") || lower.includes("do you know my name")) {
+        const name = mem.get("name");
+        return empty(name ? `Your name is ${name}.` : "You have not told me your name yet. Please say 'my name is ...' and I shall remember it.");
+      }
+      if (lower.includes("what do you know about me") || lower.includes("what do you remember")) {
+        const facts = [...mem.entries()].filter(([k]) => k !== "name");
+        if (mem.size === 0) return empty("I do not know much about you yet. Please tell me your name with 'my name is ...', or teach me with 'remember that my ... is ...'.");
+        const parts = facts.map(([k, v]) => `your ${k.replace(/_/g, " ")} is ${v}`);
+        const name = mem.get("name");
+        return empty(`Here is what I remember about you${name ? `, ${name}` : ""}: ${parts.join("; ")}.`);
+      }
+      const myWhat = /what(?:'s| is) my (.+)/i.exec(trimmed);
+      if (myWhat?.[1]) {
+        const key = myWhat[1].trim().toLowerCase().replace(/\s+/g, "_").replace(/[?]+$/, "");
+        const value = mem.get(key);
+        if (value) return empty(`Your ${myWhat[1].trim().replace(/[?]+$/, "")} is ${value}.`);
+        return empty(`I do not know your ${myWhat[1].trim().replace(/[?]+$/, "")} yet. Please tell me with 'my ${myWhat[1].trim().replace(/[?]+$/, "")} is ...'.`);
+      }
+
+      // --- Live answers: news and weather come from live sources, never invented.
+      if (isNewsQuestion(trimmed)) {
+        const news = await fetchNews();
+        if (!news.ok) return empty(`I am sorry — I could not reach the news just now (${news.reason}). I would rather say so than make up headlines. Please try again shortly.`);
+        return empty(formatNewsReply(news.stories));
+      }
+      if (isWeatherQuestion(trimmed)) {
+        const weather = await fetchWeather();
+        if (!weather.ok) return empty(`I am sorry — I could not reach the weather just now (${weather.reason}). I would rather say so than invent a forecast. Please try again shortly.`);
+        return empty(formatWeatherReply(weather.today, weather.tomorrow));
+      }
+
       let rows = await db.select().from(schema.messages).where(eq(schema.messages.folder, "inbox")).orderBy(desc(schema.messages.createdAt)).limit(15);
       if (args.category !== "all") rows = rows.filter(r => r.category === args.category);
       const evts = await db.select().from(schema.events).orderBy(asc(schema.events.startAt));
       const upcoming = evts.filter(e => e.endAt >= new Date()).slice(0, 10);
-      const context = `Current date/time: ${new Date().toISOString()}\nInbox (recent): ${rows.map(r => `${r.fromName}: ${r.subject} [${r.category}${r.isRead ? "" : ", unread"}]`).join("; ") || "empty"}\nUpcoming events: ${upcoming.map(e => `${e.title} on ${e.startAt.toISOString()} [${e.category}]`).join("; ") || "none"}\nView filter: ${args.category}`;
+      const nameLine = mem.get("name") ? `The user is ${mem.get("name")}.` : "The user has not shared their name yet.";
+      const factLines = [...mem.entries()].filter(([k]) => k !== "name").map(([k, v]) => `The user's ${k.replace(/_/g, " ")} is ${v}.`).join(" ");
+      const context = `Current date/time: ${new Date().toISOString()}\n${nameLine} ${factLines}\nInbox (recent): ${rows.map(r => `${r.fromName}: ${r.subject} [${r.category}${r.isRead ? "" : ", unread"}]`).join("; ") || "empty"}\nUpcoming events: ${upcoming.map(e => `${e.title} on ${e.startAt.toISOString()} [${e.category}]`).join("; ") || "none"}\nView filter: ${args.category}\n\n${ECOSYSTEM_KNOWLEDGE}`;
       const historyText = args.history.map(h => `${h.role === "user" ? "User" : "Foxmail"}: ${h.content}`).join("\n");
       const outSchema = z.object({ reply: z.string(), draftSubject: z.string().nullable(), draftBody: z.string().nullable(), draftCategory: z.string().nullable(), eventTitle: z.string().nullable(), eventLocation: z.string().nullable(), eventDescription: z.string().nullable() });
       const result = await ctx.inference.complete(`${context}\n\nConversation so far:\n${historyText}\n\nUser: ${args.message}\n\nRespond helpfully and formally. If the user asks you to draft an email, fill draftSubject/draftBody/draftCategory (work, personal, or professional) with a complete ready-to-send draft and keep reply brief and courteous. If the user asks to schedule/create an event or meeting, fill eventTitle/eventLocation/eventDescription and keep reply confirming what you propose — the user will confirm the date/time in the editor. Otherwise leave draft and event fields null.`, { system: ASSISTANT_SYSTEM, schema: outSchema });

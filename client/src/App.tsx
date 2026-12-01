@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -116,6 +116,36 @@ export function App() {
   const [pendingDraft, setPendingDraft] = useState<{ subject: string; body: string; category: Cat } | null>(null);
   const [pendingEvent, setPendingEvent] = useState<{ title: string; location: string; description: string } | null>(null);
   const [summary, setSummary] = useState<{ summary: string; bullets: string[]; urgent: string[] } | null>(null);
+  // Foxmail voice: spoken replies (Web Speech API) and mic input. Voice
+  // replies are on by default; the choice is remembered in localStorage.
+  const [voiceOn, setVoiceOn] = useState<boolean>(() => { try { return localStorage.getItem("foxmail-voice") !== "off"; } catch { return true; } });
+  const voiceOnRef = useRef(voiceOn);
+  useEffect(() => { voiceOnRef.current = voiceOn; }, [voiceOn]);
+  const [speaking, setSpeaking] = useState(false);
+  const [listening, setListening] = useState(false);
+  const stopSpeaking = () => { try { window.speechSynthesis.cancel(); } catch { /* voice unavailable */ } setSpeaking(false); };
+  const speakText = (text: string) => {
+    try {
+      if (!("speechSynthesis" in window) || !text.trim()) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.onstart = () => setSpeaking(true);
+      u.onend = () => setSpeaking(false);
+      u.onerror = () => setSpeaking(false);
+      window.speechSynthesis.speak(u);
+    } catch { /* voice unavailable on this browser */ }
+  };
+  const toggleVoice = () => {
+    setVoiceOn(prev => {
+      const next = !prev;
+      try { localStorage.setItem("foxmail-voice", next ? "on" : "off"); } catch { /* storage unavailable */ }
+      if (!next) stopSpeaking();
+      return next;
+    });
+  };
+  // Stop any speech when the app unmounts.
+  useEffect(() => () => { try { window.speechSynthesis.cancel(); } catch { /* voice unavailable */ } }, []);
+  const micSupported = typeof window !== "undefined" && !!(window.SpeechRecognition ?? window.webkitSpeechRecognition);
   const [lang, setLang] = useState<string>(() => { try { return localStorage.getItem("foxmail-lang") || "en"; } catch { return "en"; } });
   const tr = (k: string) => uiStr(lang, k);
   const isRtl = UI_LANGS.find(l=>l.code===lang)?.rtl ?? false;
@@ -160,17 +190,30 @@ export function App() {
   const openAccount = (prefill?: Partial<AccountState>) => { setAccountError(""); setAccountEdit({ id: null, displayName: "", email: "", type: "professional", organization: "", incomingProtocol: "imap", incomingServer: "", incomingPort: 993, incomingUsername: "", incomingPassword: "", incomingUseTls: true, smtpServer: "", smtpPort: 587, smtpUsername: "", smtpPassword: "", smtpUseTls: true, signature: "", autoReplyEnabled: false, autoReplySubject: "Out of office", autoReplyBody: "", ...prefill }); };
   const createEvt = useMutation({ mutationFn: async (e: EventState) => e.id ? await api.updateEvent({ id: e.id, accountId: e.accountId, title: e.title, description: e.description, location: e.location, startAt: new Date(e.start).toISOString(), endAt: new Date(e.end).toISOString(), allDay: e.allDay, category: e.category, color: e.color }) : await api.createEvent({ accountId: e.accountId, title: e.title, description: e.description, location: e.location, startAt: new Date(e.start).toISOString(), endAt: new Date(e.end).toISOString(), allDay: e.allDay, category: e.category, color: e.color }), onSuccess: () => { setEventEdit(null); invalidate(); } });
   const delEvt = useMutation({ mutationFn: (id: number) => api.deleteEvent({ id }), onSuccess: invalidate });
-  const summaryMut = useMutation({ mutationFn: () => api.summarizeInbox({ category: catFilter }), onSuccess: (d) => setSummary(d) });
+  const summaryMut = useMutation({ mutationFn: () => api.summarizeInbox({ category: catFilter }), onSuccess: (d) => { setSummary(d); if (voiceOnRef.current) speakText(`${d.summary} ${d.bullets.join(". ")}`); } });
   const aiDraftMut = useMutation({ mutationFn: (prompt: string) => api.draftEmailAI({ prompt, language: emailLang, category: compose?.category ?? (catFilter === "personal" ? "personal" : catFilter === "professional" ? "professional" : "work"), recipient: compose?.to ?? "" }), onSuccess: (d) => { if (compose) setCompose({ ...compose, subject: d.subject, body: d.body }); } });
   const [aiPrompt, setAiPrompt] = useState("");
   const chatMut = useMutation({
     mutationFn: async (msg: string) => await api.assistantChat({ message: msg, category: catFilter, history: chat.slice(-10) }),
     onSuccess: (d) => {
       setChat(prev => [...prev, { role: "assistant", content: d.reply }]);
+      if (voiceOnRef.current) speakText(d.reply);
       if (d.draftSubject || d.draftBody) setPendingDraft({ subject: d.draftSubject ?? "", body: d.draftBody ?? "", category: d.draftCategory === "personal" ? "personal" : d.draftCategory === "professional" ? "professional" : "work" });
       if (d.eventTitle) setPendingEvent({ title: d.eventTitle, location: d.eventLocation ?? "", description: d.eventDescription ?? "" });
     },
   });
+  // What Foxmail remembers about the user (name, facts). On a return visit
+  // the greeting uses the remembered name.
+  const memoryQ = useQuery({ queryKey: ["assistantMemory"], queryFn: () => api.getAssistantMemory({}), enabled: assistantOpen });
+  const [greetingDone, setGreetingDone] = useState(false);
+  useEffect(() => {
+    if (!assistantOpen || greetingDone) return;
+    if (memoryQ.data) {
+      const name = memoryQ.data.name;
+      if (name) setChat([{ role: "assistant", content: `Good day, ${name}. I am Foxmail, your assistant. I would be pleased to help you draft correspondence, summarise your inbox, or arrange calendar events. Please let me know how I may assist you.` }]);
+      setGreetingDone(true);
+    }
+  }, [assistantOpen, memoryQ.data, greetingDone]);
 
   const unreadFor = (f: Folder) => (countsQ.data?.counts ?? []).filter(c => c.folder === f && (catFilter === "all" || c.category === catFilter) && (!selectedAccountId || c.accountId === selectedAccountId)).reduce((s, c) => s + c.unread, 0);
   const unreadForAccount = (aid: number) => (countsQ.data?.counts ?? []).filter(c => c.folder === "inbox" && c.accountId === aid).reduce((s, c) => s + c.unread, 0);
@@ -203,7 +246,26 @@ export function App() {
   const selectedDayEvents = eventsOn(selectedDay);
   const todayEvents = eventsOn(dayKey(new Date()));
 
-  const sendChat = () => { const t = chatInput.trim(); if (!t || chatMut.isPending) return; setChat(prev => [...prev, { role: "user", content: t }]); setChatInput(""); chatMut.mutate(t); };
+  const sendChat = (text?: string) => { const t = (text ?? chatInput).trim(); if (!t || chatMut.isPending) return; setChat(prev => [...prev, { role: "user", content: t }]); if (text === undefined) setChatInput(""); chatMut.mutate(t); };
+  // Mic input: SpeechRecognition (Chrome/Edge/Android). The transcript is
+  // sent as a chat message, exactly as if it had been typed.
+  const listenOnce = () => {
+    const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!Ctor || listening || chatMut.isPending) return;
+    stopSpeaking();
+    const rec = new Ctor();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = (e) => {
+      const transcript = e.results[0]?.[0]?.transcript ?? "";
+      if (transcript.trim()) sendChat(transcript.trim());
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    setListening(true);
+    try { rec.start(); } catch { setListening(false); }
+  };
 
   return (
     <div dir={isRtl ? "rtl" : "ltr"} className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col">
@@ -629,10 +691,12 @@ export function App() {
               </div>
               <button aria-label="Close Foxmail assistant" onClick={() => setAssistantOpen(false)} className="px-2 py-1 font-bold">✕</button>
             </div>
-            <div className="flex gap-2 px-4 py-3 border-b border-[var(--border)] flex-wrap">
+            <div className="flex gap-2 px-4 py-3 border-b border-[var(--border)] flex-wrap items-center">
               <button aria-label="Summarise my inbox" onClick={() => summaryMut.mutate()} className="px-3 py-1.5 rounded-full border border-orange-200 bg-[#FFF7ED] text-[#9A3412] text-[13px] font-semibold">Summarise inbox</button>
               <button aria-label="Draft an email with Foxmail" onClick={() => setChatInput("Please draft a formal email to ")} className="px-3 py-1.5 rounded-full border border-[var(--border)] text-[13px] font-semibold">Draft an email</button>
               <button aria-label="Help schedule with Foxmail" onClick={() => setChatInput("Please help me schedule ")} className="px-3 py-1.5 rounded-full border border-[var(--border)] text-[13px] font-semibold">Help me schedule</button>
+              <label className="flex items-center gap-1.5 text-[13px] font-semibold ml-auto cursor-pointer"><input type="checkbox" checked={voiceOn} onChange={toggleVoice} aria-label="Voice replies" /> Voice replies</label>
+              {speaking && <button aria-label="Stop speaking" onClick={stopSpeaking} className="px-3 py-1.5 rounded-full bg-[#1C1917] text-white text-[13px] font-bold">■ Stop</button>}
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {summary && (
@@ -641,12 +705,13 @@ export function App() {
                   <p className="text-sm mt-1">{summary.summary}</p>
                   <ul className="list-disc pl-5 text-sm mt-2 space-y-1">{summary.bullets.map((b, i) => <li key={i}>{b}</li>)}</ul>
                   {summary.urgent.length > 0 && <><p className="font-bold text-sm mt-2 text-red-800">Requiring prompt attention</p><ul className="list-disc pl-5 text-sm">{summary.urgent.map((b, i) => <li key={i}>{b}</li>)}</ul></>}
+                  <button aria-label="Listen to inbox summary" onClick={() => speakText(`${summary.summary} ${summary.bullets.join(". ")}`)} className="mt-2 text-[12px] font-semibold text-[#EA580C]">▶ Listen</button>
                 </div>
               )}
               {summaryMut.isPending && <p className="text-sm text-[var(--dim)]">Foxmail is reviewing your inbox…</p>}
               {chat.map((m, i) => (
                 <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap leading-relaxed ${m.role === "user" ? "bg-[#EA580C] text-white rounded-br-md" : "bg-[var(--surface2)] border border-[var(--border)] rounded-bl-md"}`}>{m.role === "assistant" && <span className="block text-[11px] font-bold text-[#EA580C] mb-1">FOXMAIL</span>}{m.content}</div>
+                  <div className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap leading-relaxed ${m.role === "user" ? "bg-[#EA580C] text-white rounded-br-md" : "bg-[var(--surface2)] border border-[var(--border)] rounded-bl-md"}`}>{m.role === "assistant" && <span className="block text-[11px] font-bold text-[#EA580C] mb-1">FOXMAIL</span>}<span>{m.content}</span>{m.role === "assistant" && <button aria-label="Listen to this reply" onClick={() => speakText(m.content)} className="block mt-1.5 text-[12px] font-semibold text-[#EA580C]">▶ Listen</button>}</div>
                 </div>
               ))}
               {chatMut.isPending && <p className="text-sm text-[var(--dim)]">Foxmail is composing a response…</p>}
@@ -668,7 +733,8 @@ export function App() {
             </div>
             <div className="p-3 border-t border-[var(--border)] flex gap-2 pb-safe">
               <input aria-label="Message Foxmail assistant" {...FIELDS.assistantChat.message} value={chatInput} onChange={e => setChatInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") sendChat(); }} placeholder="Ask Foxmail…" className="flex-1 border border-[var(--border)] rounded-full px-4 py-2 text-sm bg-[var(--surface2)]" />
-              <button aria-label="Send message to Foxmail" disabled={!chatInput.trim() || chatMut.isPending} onClick={sendChat} className="px-4 py-2 rounded-full bg-[#EA580C] text-white text-sm font-bold disabled:opacity-50">Send</button>
+              {micSupported && <button aria-label={listening ? "Listening…" : "Speak to Foxmail"} onClick={listenOnce} disabled={listening || chatMut.isPending} className={`px-3 py-2 rounded-full border text-sm font-bold disabled:opacity-50 ${listening ? "bg-red-600 text-white border-transparent" : "border-[var(--border)]"}`}>{listening ? "● Listening…" : "🎤"}</button>}
+              <button aria-label="Send message to Foxmail" disabled={!chatInput.trim() || chatMut.isPending} onClick={() => sendChat()} className="px-4 py-2 rounded-full bg-[#EA580C] text-white text-sm font-bold disabled:opacity-50">Send</button>
             </div>
           </div>
         </div>
